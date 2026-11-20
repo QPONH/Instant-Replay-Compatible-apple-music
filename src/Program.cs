@@ -7,6 +7,7 @@
 // immediately keeps Apple Music fully usable while Instant Replay keeps
 // recording (verified on this machine).
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -204,6 +205,8 @@ namespace WmfCapGuardApp
         private static Thread _thread;
         private static volatile bool _stop;
         private static readonly object _logLock = new object();
+        private static readonly object _scanLock = new object();
+        private static readonly Dictionary<int, DateTime> _killedPids = new Dictionary<int, DateTime>();
 
         public static void Start()
         {
@@ -213,6 +216,15 @@ namespace WmfCapGuardApp
             _thread.Name = "WmfCapGuard";
             _thread.Start();
             Log("guard thread started");
+            KillExisting();
+        }
+
+        /// <summary>立即清理已经存在的 WMFCapabilities.exe（例如工具启动前
+        /// Apple Music 已经运行过留下的实例）。</summary>
+        public static void KillExisting()
+        {
+            try { Scan(); }
+            catch (Exception ex) { Log("kill-existing error: " + ex.Message); }
         }
 
         public static void Stop()
@@ -235,32 +247,52 @@ namespace WmfCapGuardApp
 
         private static void Scan()
         {
-            IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return;
-            try
+            lock (_scanLock)
             {
-                var e = new PROCESSENTRY32W();
-                e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
-                if (!Process32FirstW(snap, ref e)) return;
-                do
+                IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return;
+                try
                 {
-                    if (!string.Equals(e.szExeFile, TargetExe, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    uint pid = e.th32ProcessID;
-                    IntPtr h = OpenProcess(PROCESS_TERMINATE, false, pid);
-                    if (h == IntPtr.Zero) continue;
-                    try
+                    var e = new PROCESSENTRY32W();
+                    e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                    if (!Process32FirstW(snap, ref e)) return;
+                    do
                     {
-                        int st = NtTerminateProcess(h, 1);
-                        Kills++;
-                        LastKill = DateTime.Now;
-                        LastTarget = "pid=" + pid;
-                        Log("killed " + TargetExe + " pid=" + pid + " (total " + Kills + ")");
+                        if (!string.Equals(e.szExeFile, TargetExe, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        uint pid = e.th32ProcessID;
+                        DateTime seen;
+                        if (_killedPids.TryGetValue((int)pid, out seen) &&
+                            (DateTime.Now - seen).TotalSeconds < 30)
+                            continue;
+                        IntPtr h = OpenProcess(PROCESS_TERMINATE, false, pid);
+                        if (h == IntPtr.Zero) continue;
+                        try
+                        {
+                            NtTerminateProcess(h, 1);
+                            _killedPids[(int)pid] = DateTime.Now;
+                            Kills++;
+                            LastKill = DateTime.Now;
+                            LastTarget = "pid=" + pid;
+                            Log("killed " + TargetExe + " pid=" + pid + " (total " + Kills + ")");
+                        }
+                        finally { CloseHandle(h); }
+                    } while (Process32NextW(snap, ref e));
+                }
+                finally
+                {
+                    CloseHandle(snap);
+                    if (_killedPids.Count > 64)
+                    {
+                        var stale = new List<int>();
+                        foreach (var kv in _killedPids)
+                        {
+                            if ((DateTime.Now - kv.Value).TotalSeconds > 300) stale.Add(kv.Key);
+                        }
+                        foreach (var k in stale) _killedPids.Remove(k);
                     }
-                    finally { CloseHandle(h); }
-                } while (Process32NextW(snap, ref e));
+                }
             }
-            finally { CloseHandle(snap); }
         }
 
         public static void Log(string msg)
@@ -318,8 +350,8 @@ namespace WmfCapGuardApp
             }
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Thread.Sleep(5000);
-                if (!_stop && Config.AutoCheck && Guard.Enabled && Config.DetectMode == "event")
+                Thread.Sleep(4000);
+                if (!_stop && Config.AutoCheck && Guard.Enabled)
                 {
                     try { EnsureRunning("startup"); }
                     catch { }
@@ -657,6 +689,7 @@ namespace WmfCapGuardApp
                 Config.Enabled = _chkEnabled.Checked;
                 Guard.Enabled = Config.Enabled;
                 Config.Save();
+                if (Guard.Enabled) Guard.KillExisting();
                 RefreshTrayMenu();
             };
             _chkAutoCheck.CheckedChanged += (s, e) =>
