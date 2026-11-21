@@ -19,6 +19,10 @@ if ($Uninstall) {
   if (Test-Path $lnkPath) { Remove-Item $lnkPath -Force; Write-Host "removed startup shortcut" }
   $amVbs = Join-Path $startup 'WmfCapGuard-AM.vbs'
   if (Test-Path $amVbs) { Remove-Item $amVbs -Force; Write-Host "removed delayed-start script" }
+  Get-ChildItem $startup -Filter '*.lnk.disabled' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'AppleMusic' } | ForEach-Object {
+    $orig = $_.FullName.Substring(0, $_.FullName.Length - '.disabled'.Length)
+    if (-not (Test-Path $orig)) { Move-Item $_.FullName $orig -Force; Write-Host "restored Apple Music autostart shortcut" }
+  }
   if (Test-Path $installDir) {
     $logCopy = Join-Path $srcDir ("guard-final-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     $cfgLog = Join-Path $env:APPDATA 'WmfCapGuard\guard.log'
