@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace WmfCapGuardApp
 {
@@ -36,6 +35,9 @@ namespace WmfCapGuardApp
         public static string DetectMode = "timer";   // "timer" | "event"
         public static int CheckValue = 10;
         public static string CheckUnit = "second";   // second|minute|hour|day|week|month
+        public static bool DelayAm = false;
+        public static int DelayValue = 30;
+        public static string DelayUnit = "second";   // second|minute
 
         public static long UnitFactor(string unit)
         {
@@ -88,6 +90,16 @@ namespace WmfCapGuardApp
                         if (v == "second" || v == "minute" || v == "hour" ||
                             v == "day" || v == "week" || v == "month") CheckUnit = v;
                     }
+                    else if (k == "delayam") DelayAm = b;
+                    else if (k == "delayvalue")
+                    {
+                        int n;
+                        if (int.TryParse(v, out n) && n >= 1 && n <= 999) DelayValue = n;
+                    }
+                    else if (k == "delayunit")
+                    {
+                        if (v == "second" || v == "minute") DelayUnit = v;
+                    }
                     else if (k == "checkseconds")
                     {
                         // 旧版本配置兼容：秒数 -> 定时模式
@@ -119,6 +131,9 @@ namespace WmfCapGuardApp
                 sb.AppendLine("detectmode=" + DetectMode);
                 sb.AppendLine("checkvalue=" + CheckValue);
                 sb.AppendLine("checkunit=" + CheckUnit);
+                sb.AppendLine("delayam=" + (DelayAm ? "1" : "0"));
+                sb.AppendLine("delayvalue=" + DelayValue);
+                sb.AppendLine("delayunit=" + DelayUnit);
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch { }
@@ -437,9 +452,7 @@ namespace WmfCapGuardApp
         {
             return text.IndexOf("DVR Active = false", StringComparison.Ordinal) >= 0
                 || text.IndexOf("Auto-Disable IR Session", StringComparison.Ordinal) >= 0
-                || text.IndexOf("IsDVRDisableRequired YES", StringComparison.Ordinal) >= 0
-                || text.IndexOf("DestroyCaptureSession", StringComparison.Ordinal) >= 0
-                || text.IndexOf("Destroying session", StringComparison.Ordinal) >= 0;
+                || text.IndexOf("IsDVRDisableRequired YES", StringComparison.Ordinal) >= 0;
         }
 
         private static void EnsureRunning(string reason)
@@ -514,6 +527,49 @@ namespace WmfCapGuardApp
         }
     }
 
+    /// <summary>用当前用户「启动」文件夹里的 VBS 脚本实现延迟启动 Apple Music：
+    /// 脚本由 Windows 在登录时独立执行，不依赖 WmfCapGuard 进程，因此工具未打开也生效。</summary>
+    internal static class AmDelayScript
+    {
+        public static string ScriptPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                    "WmfCapGuard-AM.vbs");
+            }
+        }
+
+        public static void Sync()
+        {
+            try
+            {
+                if (!Config.DelayAm)
+                {
+                    if (File.Exists(ScriptPath))
+                    {
+                        File.Delete(ScriptPath);
+                        Guard.Log("delay script removed");
+                    }
+                    return;
+                }
+                long ms = (long)Config.DelayValue * Config.UnitFactor(Config.DelayUnit) * 1000;
+                string content =
+                    "' WmfCapGuard - delayed Apple Music launch (managed by WmfCapGuard)\r\n" +
+                    "Set sh = CreateObject(\"WScript.Shell\")\r\n" +
+                    "WScript.Sleep " + ms + "\r\n" +
+                    "sh.Run \"explorer.exe \"\"shell:AppsFolder\\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App\"\"\", 0, False\r\n";
+                File.WriteAllText(ScriptPath, content, Encoding.ASCII);
+                Guard.Log("delay script written: " + ms + " ms -> " + ScriptPath);
+            }
+            catch (Exception ex)
+            {
+                Guard.Log("delay script error: " + ex.Message);
+            }
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         private readonly NotifyIcon _tray;
@@ -527,6 +583,9 @@ namespace WmfCapGuardApp
         private readonly RadioButton _rbEvent;
         private readonly NumericUpDown _numCheck;
         private readonly ComboBox _cmbUnit;
+        private readonly CheckBox _chkDelayAm;
+        private readonly NumericUpDown _numDelay;
+        private readonly ComboBox _cmbDelayUnit;
         private readonly Icon _appIcon;
         private readonly Label _lblState;
         private readonly Label _lblStats;
@@ -541,7 +600,7 @@ namespace WmfCapGuardApp
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            ClientSize = new Size(520, 722);
+            ClientSize = new Size(520, 762);
             Font = new Font("Microsoft YaHei UI", 9f);
             try
             {
@@ -581,7 +640,7 @@ namespace WmfCapGuardApp
             {
                 Text = "设置",
                 Location = new Point(20, 148),
-                Size = new Size(478, 300)
+                Size = new Size(478, 340)
             };
             _chkAutoStart = new CheckBox
             {
@@ -641,17 +700,45 @@ namespace WmfCapGuardApp
                 Location = new Point(38, 240),
                 AutoSize = true
             };
-            grp.Controls.AddRange(new Control[] { _chkAutoStart, _chkStartHidden, _chkTrayOnClose, _chkEnabled, _chkAutoCheck, _rbTimer, _numCheck, _cmbUnit, _rbEvent });
+            _chkDelayAm = new CheckBox
+            {
+                Text = "开机后延迟启动 Apple Music",
+                Location = new Point(18, 276),
+                AutoSize = true
+            };
+            var lblDelay = new Label
+            {
+                Text = "延迟",
+                Location = new Point(300, 278),
+                AutoSize = true
+            };
+            _numDelay = new NumericUpDown
+            {
+                Location = new Point(338, 274),
+                Size = new Size(70, 24),
+                Minimum = 1,
+                Maximum = 999,
+                Value = 30
+            };
+            _cmbDelayUnit = new ComboBox
+            {
+                Location = new Point(416, 274),
+                Size = new Size(60, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            _cmbDelayUnit.Items.AddRange(new object[] { "秒", "分" });
+            _cmbDelayUnit.SelectedIndex = 0;
+            grp.Controls.AddRange(new Control[] { _chkAutoStart, _chkStartHidden, _chkTrayOnClose, _chkEnabled, _chkAutoCheck, _rbTimer, _numCheck, _cmbUnit, _rbEvent, _chkDelayAm, lblDelay, _numDelay, _cmbDelayUnit });
 
             var lblLog = new Label
             {
                 Text = "运行日志",
-                Location = new Point(22, 460),
+                Location = new Point(22, 504),
                 AutoSize = true
             };
             _txtLog = new TextBox
             {
-                Location = new Point(20, 482),
+                Location = new Point(20, 526),
                 Size = new Size(478, 150),
                 Multiline = true,
                 ReadOnly = true,
@@ -662,19 +749,19 @@ namespace WmfCapGuardApp
             var btnOpenLog = new Button
             {
                 Text = "打开日志",
-                Location = new Point(20, 648),
+                Location = new Point(20, 694),
                 Size = new Size(100, 30)
             };
             var btnHide = new Button
             {
                 Text = "隐藏到托盘",
-                Location = new Point(130, 648),
+                Location = new Point(130, 694),
                 Size = new Size(110, 30)
             };
             var btnExit = new Button
             {
                 Text = "退出",
-                Location = new Point(398, 648),
+                Location = new Point(398, 694),
                 Size = new Size(100, 30)
             };
 
@@ -720,6 +807,28 @@ namespace WmfCapGuardApp
                 if (_initializing) return;
                 Config.CheckUnit = UnitOfIndex(_cmbUnit.SelectedIndex);
                 Config.Save();
+            };
+            _chkDelayAm.CheckedChanged += (s, e) =>
+            {
+                if (_initializing) return;
+                Config.DelayAm = _chkDelayAm.Checked;
+                Config.Save();
+                UpdateCheckControls();
+                AmDelayScript.Sync();
+            };
+            _numDelay.ValueChanged += (s, e) =>
+            {
+                if (_initializing) return;
+                Config.DelayValue = (int)_numDelay.Value;
+                Config.Save();
+                if (Config.DelayAm) AmDelayScript.Sync();
+            };
+            _cmbDelayUnit.SelectedIndexChanged += (s, e) =>
+            {
+                if (_initializing) return;
+                Config.DelayUnit = _cmbDelayUnit.SelectedIndex == 1 ? "minute" : "second";
+                Config.Save();
+                if (Config.DelayAm) AmDelayScript.Sync();
             };
 
             btnOpenLog.Click += (s, e) =>
@@ -782,6 +891,9 @@ namespace WmfCapGuardApp
                 _rbEvent.Checked = Config.DetectMode == "event";
                 _numCheck.Value = Math.Min(999, Math.Max(1, Config.CheckValue));
                 _cmbUnit.SelectedIndex = IndexOfUnit(Config.CheckUnit);
+                _chkDelayAm.Checked = Config.DelayAm;
+                _numDelay.Value = Math.Min(999, Math.Max(1, Config.DelayValue));
+                _cmbDelayUnit.SelectedIndex = Config.DelayUnit == "minute" ? 1 : 0;
                 _initializing = false;
                 UpdateCheckControls();
 
@@ -789,6 +901,7 @@ namespace WmfCapGuardApp
                 Guard.LogSink = line => { };
                 Guard.Start();
                 AutoEnable.Start();
+                AmDelayScript.Sync();
                 RefreshTrayMenu();
                 RefreshUi();
 
@@ -833,6 +946,9 @@ namespace WmfCapGuardApp
             bool timerOn = on && _rbTimer.Checked;
             _numCheck.Enabled = timerOn;
             _cmbUnit.Enabled = timerOn;
+            bool delayOn = _chkDelayAm.Checked;
+            _numDelay.Enabled = delayOn;
+            _cmbDelayUnit.Enabled = delayOn;
         }
 
         private void RefreshUi()

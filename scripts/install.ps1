@@ -17,6 +17,8 @@ function Stop-Guard {
 if ($Uninstall) {
   Stop-Guard
   if (Test-Path $lnkPath) { Remove-Item $lnkPath -Force; Write-Host "removed startup shortcut" }
+  $amVbs = Join-Path $startup 'WmfCapGuard-AM.vbs'
+  if (Test-Path $amVbs) { Remove-Item $amVbs -Force; Write-Host "removed delayed-start script" }
   if (Test-Path $installDir) {
     $logCopy = Join-Path $srcDir ("guard-final-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     $cfgLog = Join-Path $env:APPDATA 'WmfCapGuard\guard.log'
