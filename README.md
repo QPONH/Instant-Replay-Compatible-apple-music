@@ -170,6 +170,7 @@ Select-String "C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log" -Pa
 4. 自动开启依赖 NVIDIA Overlay 热键 `Alt+Shift+F10`。
 5. 麦克风是否录进即时重放取决于 NVIDIA App 内的麦克风开关。
 6. 当前发布为 win-x64，未测试 32 位环境。
+7.需要注意 这款工具只能在am打开前进行拦截 如果工具在am之后打开将会失效
 
 ## 9. 图标
 
