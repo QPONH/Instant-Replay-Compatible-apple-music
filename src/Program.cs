@@ -671,9 +671,21 @@ namespace WmfCapGuardApp
         private readonly System.Windows.Forms.Timer _uiTimer;
         private bool _exiting;
         private bool _initializing = true;
+        private bool _startHiddenPending;
+
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_APPWINDOW = 0x00040000;
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
         public MainForm()
         {
+            Config.Load();
+            _startHiddenPending = Config.StartHidden;
             Text = "WmfCapGuard — 即时重放守护";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -956,38 +968,34 @@ namespace WmfCapGuardApp
                 }
             };
 
-            Load += (s, e) =>
-            {
-                Config.Load();
-                _initializing = true;
-                _chkAutoStart.Checked = Config.AutoStart && Config.IsAutoStartInstalled();
-                _chkStartHidden.Checked = Config.StartHidden;
-                _chkTrayOnClose.Checked = Config.TrayOnClose;
-                _chkEnabled.Checked = Config.Enabled;
-                _chkAutoCheck.Checked = Config.AutoCheck;
-                _rbTimer.Checked = Config.DetectMode != "event";
-                _rbEvent.Checked = Config.DetectMode == "event";
-                _numCheck.Value = Math.Min(999, Math.Max(1, Config.CheckValue));
-                _cmbUnit.SelectedIndex = IndexOfUnit(Config.CheckUnit);
-                _chkDelayAm.Checked = Config.DelayAm;
-                _numDelay.Value = Math.Min(999, Math.Max(1, Config.DelayValue));
-                _cmbDelayUnit.SelectedIndex = Config.DelayUnit == "minute" ? 1 : 0;
-                _initializing = false;
-                UpdateCheckControls();
+            InitRuntime();
+        }
 
-                Guard.Enabled = Config.Enabled;
-                Guard.LogSink = line => { };
-                Guard.Start();
-                AutoEnable.Start();
-                AmDelayScript.Sync();
-                RefreshTrayMenu();
-                RefreshUi();
+        private void InitRuntime()
+        {
+            _initializing = true;
+            _chkAutoStart.Checked = Config.AutoStart && Config.IsAutoStartInstalled();
+            _chkStartHidden.Checked = Config.StartHidden;
+            _chkTrayOnClose.Checked = Config.TrayOnClose;
+            _chkEnabled.Checked = Config.Enabled;
+            _chkAutoCheck.Checked = Config.AutoCheck;
+            _rbTimer.Checked = Config.DetectMode != "event";
+            _rbEvent.Checked = Config.DetectMode == "event";
+            _numCheck.Value = Math.Min(999, Math.Max(1, Config.CheckValue));
+            _cmbUnit.SelectedIndex = IndexOfUnit(Config.CheckUnit);
+            _chkDelayAm.Checked = Config.DelayAm;
+            _numDelay.Value = Math.Min(999, Math.Max(1, Config.DelayValue));
+            _cmbDelayUnit.SelectedIndex = Config.DelayUnit == "minute" ? 1 : 0;
+            _initializing = false;
+            UpdateCheckControls();
 
-                if (Config.StartHidden)
-                {
-                    BeginInvoke(new Action(HideToTray));
-                }
-            };
+            Guard.Enabled = Config.Enabled;
+            Guard.LogSink = line => { };
+            Guard.Start();
+            AutoEnable.Start();
+            AmDelayScript.Sync();
+            RefreshTrayMenu();
+            RefreshUi();
         }
 
         private static string UnitOfIndex(int i)
@@ -1067,15 +1075,39 @@ namespace WmfCapGuardApp
             ((ToolStripMenuItem)arr[1]).Checked = _chkAutoStart.Checked;
         }
 
+        protected override void SetVisibleCore(bool value)
+        {
+            if (value && _startHiddenPending)
+            {
+                _startHiddenPending = false;
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
         private void HideToTray()
         {
-            Hide();
             ShowInTaskbar = false;
+            try
+            {
+                int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                SetWindowLong(Handle, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+            }
+            catch { }
+            Hide();
         }
 
         private void ShowFromTray()
         {
+            _startHiddenPending = false;
             ShowInTaskbar = true;
+            try
+            {
+                int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                SetWindowLong(Handle, GWL_EXSTYLE, (ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+            }
+            catch { }
             Show();
             WindowState = FormWindowState.Normal;
             Activate();

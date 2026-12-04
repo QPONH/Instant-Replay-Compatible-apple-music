@@ -7,7 +7,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>WmfCapGuard</AssemblyName>
     <RootNamespace>WmfCapGuardApp</RootNamespace>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <DebugType>none</DebugType>
     <PublishSingleFile>true</PublishSingleFile>
@@ -17,6 +17,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 </Project>
+
 
 
 
