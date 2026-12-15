@@ -1,178 +1,55 @@
-# WmfCapGuard 源码包 — 使用说明（v1.2）
+﻿# WmfCapGuard · Apple Music 与 NVIDIA 即时重放
 
-## 1. 这是什么
+WmfCapGuard 在 Windows 登录后监视新进程。它只尝试终止当前会话中由 `AppleMusic.exe` 或 `AMPLibraryAgent.exe` 直接启动的 `WMFCapabilities.exe`，用来减少 Apple Music 启动时 NVIDIA 即时重放意外关闭的情况。
 
-`WmfCapGuard` 是一个 Windows 小工具，用来解决：
+## 安装与升级
 
-> **Apple Music 运行（尤其是播放）时，NVIDIA 即时重放（Instant Replay）会被自动关闭。**
+1. 将运行包完整解压，用日常登录 Windows 的账户运行 `install.cmd`。从源码编译时运行 `scripts\install.cmd`。
+2. 安装程序会替换 `%LOCALAPPDATA%\WmfCapGuard\WmfCapGuard.exe`，保留已有配置，设置登录自启并启动工具。其他目录下手动启动的旧版需先从托盘退出。
+3. 确认“启用守护功能”已勾选。想减少登录时的界面开销，可勾选“启动时不显示主窗口（仅托盘）”。双击托盘图标可恢复窗口。
 
-它只做一件事：在 Apple Music 的 `AMPLibraryAgent.exe` 拉起 `WMFCapabilities.exe` 的瞬间终止后者，
-从而避免 Windows 把整个桌面标记为「受保护内容」，NVIDIA 的 NvFBC 就能继续抓帧。
-Apple Music 的媒体库与播放不受影响（本机实测：媒体库正常、在线播放正常、即时重放保持 `encoder=1,30`）。
+**升级旧版请运行安装脚本。** 只替换 exe 会沿用原有启动方式。也可在工具里先关闭再开启“开机自启动”，把当前 exe 注册为自启程序。移动便携版前请先关闭自启。
 
-此外提供可选的「自动保持即时重放开启」，有两种检测方式：
-- **定时检查**：按「数值 + 单位」周期检查（单位可选 秒 / 分 / 时 / 天 / 周 / 月）；
-- **事件触发**：监听 NVIDIA 捕获日志，发现回放被关闭时立即开启，平时只做极轻量的文件检查，更省性能。
+自启优先使用仅针对当前用户的登录计划任务 `WmfCapGuard-<用户 SID>`，无额外延时，使用普通用户权限。注册失败会回退到用户启动文件夹的 `WmfCapGuard.lnk`。日志中的 `startup: logon task` 或 `startup: shortcut fallback` 表明实际方式。Windows 调度、系统负载和策略会影响启动次序。
 
-- 不修改 NVIDIA 文件 / 驱动 / 注册表
-- 不伪造受保护检测，不接触 DRM
-- 关闭开关或退出程序后立即恢复原生行为，完全可逆
+运行 `uninstall.cmd` 可移除程序、自启项和工具创建的延迟脚本，并尝试恢复配置中记录的 Apple Music 快捷方式。配置和日志保留在 `%APPDATA%\WmfCapGuard`。
 
-## 2. 原理（已在本机证实）
+## 守护如何启动
 
-| 相对 Apple Music 启动 | 事件 |
-|---|---|
-| 533 ms | `AMPLibraryAgent.exe` 启动 |
-| 978 ms | `WMFCapabilities.exe` 启动（父进程 = AMPLibraryAgent） |
-| 1439 ms | NVIDIA 日志首次出现 `NVFBC_ERROR_PROTECTED_CONTENT` |
-| 3012 ms | 第一个 `mfpmp.exe` 才出现（不是触发者） |
+- 单实例检查、读取配置后启动守护线程，随后初始化 WinForms。暂停状态不会扫描，恢复时立即唤醒。托盘启动时，第一次显示主窗口才创建设置控件。
+- 守护启动、恢复或检测到新的 Apple Music / AMPLibraryAgent 进程后，60 秒内每轮扫描后等待 5 毫秒，其余时间等待 20 毫秒。实际间隔还包括扫描和系统调度时间。
+- 按直接父进程的文件名、会话和创建时间核对，目标进程也会再次核对。如果父进程已退出、无权查询或名称不符，会跳过。只有 Windows 接受终止请求后才计数。文件名检查无法验证软件发布者。
+- 窗口隐藏时停止界面刷新。显示时，仅在日志更新后读取末尾最多 64 KiB，展示最后 80 行。
 
-对照实验：不拦截时 `PROTECTED_CONTENT` 反复出现、编码归零；拦截后 25 秒内 0 次错误、`encoder=1,30`。
+## 其他选项
 
-**自动开启的实现**：
+| 设置 | 用途 |
+| --- | --- |
+| 关闭窗口时最小化到托盘 | 点 × 继续守护，托盘菜单中的“退出”结束程序 |
+| 自动保持即时重放开启 | 默认关闭。开启后运行一次启动检查，之后按选定模式检查；暂停守护时也会暂停检查 |
+| 定时检查 | 1–999 秒、分、时、天、周或月，每月按 30 天计算 |
+| 事件触发 | 每秒查看一次 `%ProgramData%\NVIDIA Corporation\ShadowPlay\CaptureCore.log`，读取新增的关闭标记 |
+| 延迟启动 Apple Music | 默认关闭。通过启动文件夹中的 `WmfCapGuard-AM.vbs` 独立延迟 1–999 秒或分钟，依赖 Windows Script Host 和对应的商店应用 ID |
 
-- 定时模式：每「间隔」调用一次 `nvidia-smi --query-gpu=encoder.stats.sessionCount`，为 0 时发送 `Alt+Shift+F10`，2.5 秒后复查。
-- 事件模式：每 1 秒只比较 `C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log` 的长度与修改时间
-  （元数据读取，几乎零开销）；一旦出现 `DVR Active = false`、`Auto-Disable IR Session`、
-  `DestroyCaptureSession` 等关闭标记，立即复查编码会话并发送热键。
-  程序启动 5 秒后也会检查一次，避免开机后回放一直未开启。
+自动回放检查使用 `nvidia-smi.exe`。所有显卡均报告 0 个编码会话时才发送默认切换热键 Alt+Shift+F10。查询超时、输出异常时跳过。其他 NVENC 应用可能导致误判，重放关闭也可能是用户主动操作。请根据需要启用，并确认 NVIDIA Overlay 已启动、热键一致。
 
-## 3. 目录结构
+延迟功能只会尝试接管当前用户启动文件夹中明确匹配 Apple Music 的一个快捷方式。原链接会重命名为 `.lnk.disabled`，关闭此功能时尝试恢复。商店应用自己的开机启动设置、其他计划任务和系统重启应用功能可能仍会先行启动 Apple Music。若延迟脚本不可用，请关闭此选项。
 
-```
-WmfCapGuard-src/
-├─ README.md                     ← 本文件
-├─ build-framework.cmd           ← 编译（.NET Framework，小体积）
-├─ publish-selfcontained.cmd     ← 发布（.NET 10 自包含单文件）
-├─ src/
-│  ├─ Program.cs                 ← GUI 主程序源码（WinForms）
-│  ├─ WmfCapGuardGui.csproj      ← .NET 10 项目文件
-│  └─ app.ico                    ← 程序图标（多尺寸，含 256px）
-├─ scripts/
-│  ├─ install.ps1 / install.cmd  ← 安装（复制到 %LOCALAPPDATA%，创建开机启动，运行）
-│  └─ uninstall.ps1 / uninstall.cmd ← 卸载
-└─ legacy/
-   └─ WmfCapGuard.cs             ← 早期无窗口版源码（历史参考）
-```
-
-## 4. 快速开始
-
-### 4.1 使用已编译的自包含单文件
-
-把 `WmfCapGuard.exe`（约 49 MB，已内置 .NET 运行时）放到 `scripts\` 目录，然后双击 `scripts\install.cmd`。
-
-### 4.2 从源码编译
-
-**方式 A：.NET Framework（约 110 KB，Windows 10/11 自带运行时）**
-
-双击 `build-framework.cmd`，产物在 `out\WmfCapGuard.exe`（已嵌入 `src\app.ico`）。
-把它复制到 `scripts\`，再运行 `scripts\install.cmd`。
-
-**方式 B：.NET 10 自包含单文件（约 49 MB，无需安装 .NET）**
-
-双击 `publish-selfcontained.cmd`（需要 .NET 8/9/10 SDK），
-产物在 `dist\WmfCapGuard.exe` 并自动复制到 `scripts\`，再运行 `scripts\install.cmd`。
-
-## 5. 程序使用
-
-### 5.1 主窗口
-
-- 顶部显示状态：`● 守护中` / `○ 已暂停`
-- 累计拦截次数、最近一次拦截的 PID/时间
-- 日志区实时显示运行记录
-
-### 5.2 设置项（修改即时生效，自动保存）
-
-| 设置 | 说明 |
-|---|---|
-| 开机自启动 | 在「启动」文件夹创建/删除快捷方式 |
-| 启动时不显示主窗口（仅托盘） | 下次启动直接驻留托盘 |
-| 关闭窗口时最小化到托盘（不退出） | 点 × 隐藏到托盘，继续守护 |
-| 启用守护功能（拦截 WMFCapabilities.exe） | 总开关 |
-| 自动保持即时重放开启 | 自动开启功能的总开关 |
-| ○ 定时检查 + 数值 + 单位 | 周期检查（单位：秒/分/时/天/周/月），值 1–999 |
-| ○ 回放关闭时立即开启（事件触发） | 监听捕获日志，关闭时立即开启，更省性能 |
-
-### 5.3 托盘
-
-右键：显示主窗口 / 启用守护功能 / 开机自启动 / 退出；双击恢复窗口。
-
-### 5.4 日志与配置
-
-| 内容 | 路径 |
-|---|---|
-| 程序 | `%LOCALAPPDATA%\WmfCapGuard\WmfCapGuard.exe` |
-| 配置 | `%APPDATA%\WmfCapGuard\config.ini` |
-| 日志 | `%APPDATA%\WmfCapGuard\guard.log` |
-| 开机启动项 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\WmfCapGuard.lnk` |
-
-`config.ini`：
-
-```ini
-autostart=1
-starthidden=0
-trayonclose=1
-enabled=1
-autocheck=1
-detectmode=event      ; timer | event
-checkvalue=10
-checkunit=second      ; second|minute|hour|day|week|month
-```
-
-## 6. 验证是否生效
+## 如何验证
 
 ```powershell
-# 应看到 killed WMFCapabilities.exe pid=... 以及 auto-check / event 记录
-Get-Content "$env:APPDATA\WmfCapGuard\guard.log" -Tail 20
-
-# 即时重放编码会话：1,30 表示正在录制
-nvidia-smi --query-gpu=encoder.stats.sessionCount,encoder.stats.averageFps --format=csv,noheader
-
-# 受保护内容错误：出现即失败
-Select-String "C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log" -Pattern PROTECTED_CONTENT
+Get-Content "$env:APPDATA\WmfCapGuard\guard.log" -Tail 30
 ```
 
-## 7. 故障排查
+- `first scan complete` 表示本次首次扫描完成。毫秒数从进入程序 Main 开始计算，包含用户暂停等待时间，不含系统登录调度和运行时加载。
+- `killed WMFCapabilities.exe pid=… parent=…` 表示命中一次。正常情况下，其他播放器启动的同名进程不会产生该记录。
+- 若启动工具前即时重放已经关闭，建议先确认守护已运行，再重新打开 Apple Music，并在 NVIDIA 界面核对实际录制状态。已经发生的关闭无法通过事后扫描撤销。
+- 可检查 `%APPDATA%\WmfCapGuard\config.ini` 中的 `enabled`、`starthidden` 和 `autocheck`。修改配置前先退出程序。崩溃信息写入 `%TEMP%\wmfcapguard-crash.txt`。
 
-**程序双击后一闪而过，或进程启动即退出**
+## 构建与测试
 
-- 不要从 DSH 会话工作区（或任何受限沙箱目录）直接运行；
-- 请用 `install.cmd` 安装到 `%LOCALAPPDATA%` 后运行。
+- **推荐小体积版**。Windows x64，使用 .NET Framework 4.8，运行 `build-framework.cmd`。输出到 `out` 并复制到 `scripts`。
+- **可选自包含版**。安装 .NET 10 SDK 和所需 win-x64 运行时包，运行 `publish-selfcontained.cmd`，输出到 `dist` 并复制到 `scripts`。单文件关闭压缩，文件更大。
+- **隔离测试**。运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1`。测试生成随机命名的模拟进程并使用临时配置，不注册自启项，不接触真实目标进程。
 
-**守护在运行但从未拦截**
-
-1. 确认「● 守护中」，总开关已勾选；
-2. 重启一次 Apple Music，查看日志是否有 `killed ...`；
-3. 确认日志目录可写（`%APPDATA%\WmfCapGuard\guard.log`）。
-
-**自动开启没有生效**
-
-- 定时模式：确认已勾选「自动保持即时重放开启」，且选择的是「定时检查」，间隔值/单位正确；
-- 事件模式：确认选择的是「回放关闭时立即开启」，并查看日志是否有 `event: ...`；
-- 确认 NVIDIA Overlay 正在运行（热键由 Overlay 处理）；
-- 若日志出现 `nvidia-smi query failed`，检查显卡驱动/PATH。
-
-**Apple Music 播放异常**
-
-先关闭总开关或退出程序对比；本机实测媒体库与在线播放均正常。
-
-**退出与回滚**
-
-- 托盘右键 → 退出；或结束 `WmfCapGuard` 进程。
-- 卸载：`scripts\uninstall.cmd`（保留日志副本，配置目录保留）。
-- 全部为普通文件操作，不涉及注册表/驱动/NVIDIA 文件。
-
-## 8. 已知限制
-
-1. 只按进程名 `WMFCapabilities.exe` 匹配；Apple Music 更新若改名需同步修改 `src\Program.cs`。
-2. 自动开启以 `encoder.stats.sessionCount >= 1` 判断即时重放是否开启；其他程序占用 NVENC 时可能误判。
-3. 事件模式依赖 `CaptureCore.log` 的关闭标记；NVIDIA 更改日志格式时需调整关键词（见 `LooksClosed`）。
-4. 自动开启依赖 NVIDIA Overlay 热键 `Alt+Shift+F10`。
-5. 麦克风是否录进即时重放取决于 NVIDIA App 内的麦克风开关。
-6. 当前发布为 win-x64，未测试 32 位环境。
-7.需要注意 这款工具只能在am打开前进行拦截 如果工具在am之后打开将会失效
-
-## 9. 图标
-
-`src/app.ico` 由用户提供的图标生成（绿色音符 + 盾形），包含 16/20/24/32/40/48/64/128/256 九种尺寸，
-编译时通过 `/win32icon`（.NET Framework）或 `ApplicationIcon`（.NET 10）嵌入 exe，窗口与托盘均使用它。
+`src/Program.cs` 管理启动和托盘，`Guard.cs` 实现进程扫描，`Startup.cs` 管理登录任务及快捷方式，`AutoEnable.cs` 负责回放检查，`Config.cs` 负责配置和延迟启动，`MainForm.cs` 提供设置界面。
