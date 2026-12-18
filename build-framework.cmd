@@ -8,9 +8,9 @@ if not exist "%CSC%" (
   exit /b 1
 )
 if not exist out mkdir out
-"%CSC%" /nologo /target:winexe /optimize+ /win32icon:src\app.ico ^
+"%CSC%" /nologo /target:winexe /optimize+ /unsafe+ /codepage:65001 /win32icon:src\app.ico ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll ^
-  /out:out\WmfCapGuard.exe src\Program.cs
+  /out:out\WmfCapGuard.exe src\*.cs
 if errorlevel 1 (
   echo [ERROR] compile failed.
   pause
@@ -18,5 +18,9 @@ if errorlevel 1 (
 )
 echo.
 echo Built: out\WmfCapGuard.exe
-echo Copy it next to scripts\install.ps1 (or into scripts\) and run install.cmd.
+copy /y out\WmfCapGuard.exe scripts\WmfCapGuard.exe >nul
+if errorlevel 1 exit /b 1
+echo Run scripts\install.cmd to install.
 pause
+
+

@@ -1,59 +1,69 @@
-param(
-  [switch]$Uninstall
-)
+﻿param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
-$srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installDir = Join-Path $env:LOCALAPPDATA 'WmfCapGuard'
-$exeName = 'WmfCapGuard.exe'
+$exe = Join-Path $installDir 'WmfCapGuard.exe'
+$source = Join-Path $PSScriptRoot 'WmfCapGuard.exe'
 $startup = [Environment]::GetFolderPath('Startup')
-$lnkPath = Join-Path $startup 'WmfCapGuard.lnk'
+$settings = Join-Path $env:APPDATA 'WmfCapGuard'
+$log = Join-Path $settings 'guard.log'
+$ini = Join-Path $settings 'config.ini'
 
-function Stop-Guard {
-  Get-Process WmfCapGuard -ErrorAction SilentlyContinue | ForEach-Object {
-    try { $_.Kill(); Write-Host "stopped WmfCapGuard pid=$($_.Id)" } catch { Write-Host "stop failed: $($_.Exception.Message)" }
-  }
+function Stop-InstalledGuard {
+    foreach ($process in Get-Process -Name WmfCapGuard -ErrorAction SilentlyContinue) {
+        if ($process.Path -ne $exe) { continue }
+        $process.Kill()
+        if (!$process.WaitForExit(5000)) { throw 'Could not stop the installed copy.' }
+    }
 }
 
 if ($Uninstall) {
-  Stop-Guard
-  if (Test-Path $lnkPath) { Remove-Item $lnkPath -Force; Write-Host "removed startup shortcut" }
-  $amVbs = Join-Path $startup 'WmfCapGuard-AM.vbs'
-  if (Test-Path $amVbs) { Remove-Item $amVbs -Force; Write-Host "removed delayed-start script" }
-  Get-ChildItem $startup -Filter '*.lnk.disabled' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'AppleMusic' } | ForEach-Object {
-    $orig = $_.FullName.Substring(0, $_.FullName.Length - '.disabled'.Length)
-    if (-not (Test-Path $orig)) { Move-Item $_.FullName $orig -Force; Write-Host "restored Apple Music autostart shortcut" }
-  }
-  if (Test-Path $installDir) {
-    $logCopy = Join-Path $srcDir ("guard-final-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-    $cfgLog = Join-Path $env:APPDATA 'WmfCapGuard\guard.log'
-    if (Test-Path $cfgLog) { Copy-Item $cfgLog $logCopy -Force }
-    elseif (Test-Path (Join-Path $installDir 'guard.log')) { Copy-Item (Join-Path $installDir 'guard.log') $logCopy -Force }
-    Remove-Item $installDir -Recurse -Force
-    Write-Host "removed $installDir (log kept at $logCopy)"
-  }
-  Write-Host 'uninstalled.'
-  exit 0
+    Stop-InstalledGuard
+    $name = 'WmfCapGuard-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    try {
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $scheduler.GetFolder('\').DeleteTask($name, 0)
+    } catch {
+        $hr = $_.Exception.GetBaseException().HResult
+        if ($hr -ne -2147024894 -and $hr -ne -2147024893) {
+            Write-Warning "Could not verify removal of scheduled task $name. $($_.Exception.Message)"
+        }
+    }
+    foreach ($item in 'WmfCapGuard.lnk','WmfCapGuard-AM.vbs') {
+        $path = Join-Path $startup $item
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+    if (Test-Path -LiteralPath $ini) {
+        $entry = Get-Content -LiteralPath $ini -Encoding UTF8 | Where-Object { $_ -match '^amdisabled=' } | Select-Object -Last 1
+        if ($entry) {
+            $backup = $entry.Substring('amdisabled='.Length)
+            if ($backup -like '*.lnk.disabled' -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($backup)) -eq $startup -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+                $original = $backup.Substring(0,$backup.Length - '.disabled'.Length)
+                if (Test-Path -LiteralPath $original) { Write-Warning "Retained existing shortcut and backup $backup" }
+                else { Move-Item -LiteralPath $backup -Destination $original }
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $log) {
+        $copy = Join-Path $PSScriptRoot ("guard-final-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        try { Copy-Item -LiteralPath $log -Destination $copy }
+        catch { Write-Warning "Log remains at $log" }
+    }
+    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
+    if ((Test-Path -LiteralPath $installDir) -and !(Get-ChildItem -LiteralPath $installDir -Force)) {
+        Remove-Item -LiteralPath $installDir
+    }
+    Write-Host "Uninstalled. Settings retained at $settings"
+    return
 }
 
-Stop-Guard
-Start-Sleep -Milliseconds 400
+if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Build first or unpack all files next to install.cmd.' }
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-Copy-Item (Join-Path $srcDir $exeName) (Join-Path $installDir $exeName) -Force
-Write-Host "installed to $installDir"
-
-$ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut($lnkPath)
-$sc.TargetPath = Join-Path $installDir $exeName
-$sc.WorkingDirectory = $installDir
-$sc.WindowStyle = 7
-$sc.Description = 'Keeps NVIDIA Instant Replay alive while Apple Music runs'
-$sc.Save()
-Write-Host "startup shortcut: $lnkPath"
-
-Stop-Guard
-Start-Sleep -Milliseconds 300
-Start-Process -FilePath (Join-Path $installDir $exeName)
-Start-Sleep -Milliseconds 900
-$g = Get-Process WmfCapGuard -ErrorAction SilentlyContinue
-if ($g) { Write-Host "guard running pid=$($g[0].Id)" } else { Write-Host 'WARNING: guard not running' }
-Write-Host "log: $env:APPDATA\WmfCapGuard\guard.log"
+Stop-InstalledGuard
+if ($source -ne $exe) { Copy-Item -LiteralPath $source -Destination $exe -Force }
+$setup = Start-Process -FilePath $exe -ArgumentList '--install-startup' -WindowStyle Hidden -PassThru -Wait
+if ($setup.ExitCode -ne 0) { Write-Warning "Autostart setup failed. Check $log" }
+$instance = Start-Process -FilePath $exe -ArgumentList '--startup' -WorkingDirectory $installDir -WindowStyle Hidden -PassThru
+if ($instance.WaitForExit(700)) { Write-Warning 'Guard exited. Check for another running copy or a startup error.' }
+else { Write-Host "Running $exe (PID $($instance.Id))" }
+Write-Host "Log: $log"
